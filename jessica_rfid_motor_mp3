@@ -1,1 +1,737 @@
 
+#include <SPI.h>
+#include <MFRC522.h>
+#include <SoftwareSerial.h>
+#include <DFRobotDFPlayerMini.h>
+#include <Stepper.h>
+
+// =====================================
+// PIN ASSIGNMENTS
+// =====================================
+
+// DFPlayer Mini
+// D2 <- DFPlayer TX
+// D3 -> DFPlayer RX via 1K resistor
+SoftwareSerial mp3Serial(2, 3);
+DFRobotDFPlayerMini mp3;
+
+// ULN2003 Stepper Driver
+const int IN1 = 4;
+const int IN2 = 5;
+const int IN3 = 6;
+const int IN4 = 7;
+
+// Calibration / Reset Button
+const int homeButton = 8;
+
+// RFID Reader
+#define SS_PIN 10
+#define RST_PIN 9
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+
+// =====================================
+// MOTOR SETTINGS
+// =====================================
+
+// Keep existing working calibration
+const int stepsPerRevolution = 2048;
+
+// Normal positioning speed
+const int motorRPM = 10;
+
+// Continuous spinning speed
+const int spinRPM = 12;
+
+// Continuous spin batch size
+const int spinBatch = 8;
+
+// Physical clockwise direction
+const int clockwiseDirection = -1;
+
+// D8 calibration movement
+const float calibrationJogDegrees = 5.0;
+
+// Motor pin sequence
+Stepper wheelMotor(
+  stepsPerRevolution,
+  IN1, IN3, IN2, IN4
+);
+
+// =====================================
+// RFID ANGLES - CLOCKWISE FROM ZERO
+// =====================================
+
+// Glottal = 0 degrees
+
+const float targetAngles[8] = {
+   22.5,   // Tag 1
+  112.5,   // Tag 2
+  157.5,   // Tag 3
+  157.5,   // Tag 4
+  202.5,   // Tag 5
+  247.5,   // Tag 6
+  247.5,   // Tag 7
+  337.5    // Tag 8
+};
+
+// =====================================
+// AUDIO DURATIONS
+// =====================================
+
+// Duration of each MP3 in milliseconds
+// CHANGE THESE IF NECESSARY
+
+const unsigned long audioDurations[8] = {
+  28000UL,  // audio1.mp3 - 28 sec
+  27000UL,  // audio2.mp3 - 27 sec
+  39000UL,  // audio3.mp3 - 39 sec
+  25000UL,  // audio4.mp3 - 25 sec
+  40000UL,  // audio5.mp3 - 40 sec
+  21000UL,  // audio6.mp3 - 21 sec
+  28000UL,  // audio7.mp3 - 28 sec
+  24000UL   // audio8.mp3 - 24 sec
+};
+
+// Tag 9 continuous clockwise spin
+const unsigned long tag9SpinTime = 35000UL;
+
+// =====================================
+// TIMERS
+// =====================================
+
+// Normal audio timer
+unsigned long audioStartTime = 0;
+unsigned long currentAudioDuration = 0;
+
+// Tag 9 timer
+unsigned long tag9StartTime = 0;
+
+// =====================================
+// SYSTEM STATES
+// =====================================
+
+enum WheelState {
+  CALIBRATING,
+  IDLE,
+  SPINNING,
+  TIMED_SPIN,
+  WAITING_FOR_AUDIO
+};
+
+WheelState wheelState = CALIBRATING;
+
+// Current motor position
+// Glottal = 0
+
+long currentSteps = 0;
+
+// Currently selected audio track
+int activeTrack = 0;
+
+// =====================================
+// BUTTON SETTINGS
+// =====================================
+
+bool lastButtonState = HIGH;
+
+unsigned long lastButtonTime = 0;
+const unsigned long buttonDebounce = 80;
+
+// =====================================
+// RFID SETTINGS
+// =====================================
+
+unsigned long lastRFIDTime = 0;
+const unsigned long rfidCooldown = 900;
+
+// =====================================
+// DFPLAYER SETTINGS
+// =====================================
+
+bool playerReady = false;
+
+// Volume range 0-30
+const int mp3Volume = 30;
+
+// =====================================
+// RFID DATABASE - ALL NINE TAGS
+// =====================================
+
+const byte knownUIDs[9][7] = {
+
+  {0x53, 0x08, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 1
+  {0x53, 0x09, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 2
+  {0x53, 0x0E, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 3
+  {0x53, 0x0F, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 4
+  {0x53, 0x10, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 5
+  {0x53, 0x11, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 6
+  {0x53, 0x16, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 7
+  {0x53, 0x17, 0x0B, 0x75, 0xA3, 0x00, 0x01}, // 8
+  {0x53, 0x18, 0x0B, 0x75, 0xA3, 0x00, 0x01}  // 9
+};
+
+// =====================================
+// SETUP
+// =====================================
+
+void setup() {
+
+  Serial.begin(9600);
+
+  pinMode(homeButton, INPUT_PULLUP);
+
+  Serial.println();
+  Serial.println("========================");
+  Serial.println("PHONETICS WHEEL SYSTEM");
+  Serial.println("RFID + TIMED AUDIO + MOTOR");
+  Serial.println("========================");
+
+  // Initialise stepper
+  wheelMotor.setSpeed(motorRPM);
+
+  Serial.println("STEPPER READY");
+
+  // Initialise RFID
+  SPI.begin();
+  rfid.PCD_Init();
+
+  Serial.println("RFID READY");
+
+  // Initialise DFPlayer
+  mp3Serial.begin(9600);
+
+  delay(1500);
+
+  Serial.println("Connecting DFPlayer...");
+
+  if (mp3.begin(mp3Serial, true, true)) {
+
+    playerReady = true;
+
+    mp3.volume(mp3Volume);
+
+    Serial.println("DFPLAYER CONNECTED!");
+
+    Serial.print("Volume: ");
+    Serial.println(mp3Volume);
+
+  } else {
+
+    Serial.println("DFPLAYER CONNECTION FAILED!");
+    Serial.println("Motor/RFID still available.");
+  }
+
+  Serial.println();
+  Serial.println("========================");
+  Serial.println("MANUAL CALIBRATION MODE");
+  Serial.println("========================");
+  Serial.println("Press D8 to jog CW 5 degrees.");
+  Serial.println("Scan UNKNOWN RFID to save");
+  Serial.println("GLOTTAL as position zero.");
+
+  wheelState = CALIBRATING;
+}
+
+// =====================================
+// MAIN LOOP
+// =====================================
+
+void loop() {
+
+  // Check inputs
+  checkHomeButton();
+  checkRFID();
+
+  // ===================================
+  // AUDIO TIMER FOR TAGS 1-8
+  // ===================================
+
+  if (wheelState == WAITING_FOR_AUDIO) {
+
+    unsigned long elapsed =
+      millis() - audioStartTime;
+
+    if (elapsed >= currentAudioDuration) {
+
+      Serial.println();
+      Serial.println("========================");
+
+      Serial.print("AUDIO TIMER COMPLETE: ");
+      Serial.println(activeTrack);
+
+      Serial.println("RETURNING TO GLOTTAL");
+
+      // Stop waiting before movement
+      wheelState = IDLE;
+      activeTrack = 0;
+
+      // Return home by shortest route
+      moveToSteps(0);
+
+      Serial.println("HOME REACHED");
+      Serial.println("READY FOR NEXT RFID");
+
+      Serial.println("========================");
+    }
+  }
+
+  // ===================================
+  // TAG 9 - 35 SECOND CLOCKWISE SPIN
+  // ===================================
+
+  if (wheelState == TIMED_SPIN) {
+
+    if (millis() - tag9StartTime >=
+        tag9SpinTime) {
+
+      wheelState = IDLE;
+
+      Serial.println();
+      Serial.println("========================");
+      Serial.println("TAG 9 SPIN TIME COMPLETE");
+      Serial.println("FINISHING CW TO GLOTTAL");
+
+      // Remaining clockwise steps
+      long remainingSteps =
+        (stepsPerRevolution - currentSteps)
+        % stepsPerRevolution;
+
+      Serial.print("FINAL CW STEPS: ");
+      Serial.println(remainingSteps);
+
+      wheelMotor.setSpeed(motorRPM);
+
+      if (remainingSteps > 0) {
+
+        wheelMotor.step(
+          (int)(remainingSteps *
+                clockwiseDirection)
+        );
+      }
+
+      // Finished at software zero
+      currentSteps = 0;
+      activeTrack = 0;
+
+      Serial.println("GLOTTAL REACHED");
+      Serial.println("MOTOR STOPPED");
+      Serial.println("READY FOR NEXT RFID");
+
+      Serial.println("========================");
+    }
+  }
+
+  // ===================================
+  // CONTINUOUS CLOCKWISE ROTATION
+  // ===================================
+
+  if (wheelState == SPINNING ||
+      wheelState == TIMED_SPIN) {
+
+    wheelMotor.setSpeed(spinRPM);
+
+    // Move clockwise in batches
+    wheelMotor.step(
+      clockwiseDirection * spinBatch
+    );
+
+    // Keep accurate commanded step count
+    currentSteps = wrapSteps(
+      currentSteps + spinBatch
+    );
+  }
+}
+
+// =====================================
+// POSITION HELPER
+// =====================================
+
+long wrapSteps(long steps) {
+
+  steps %= stepsPerRevolution;
+
+  if (steps < 0) {
+    steps += stepsPerRevolution;
+  }
+
+  return steps;
+}
+
+// =====================================
+// RESET / CALIBRATION FUNCTION
+// =====================================
+
+void handleReset() {
+
+  Serial.println();
+  Serial.println("========================");
+  Serial.println("RESET / CALIBRATION");
+  Serial.println("========================");
+
+  // Initial calibration
+  if (wheelState == CALIBRATING) {
+
+    wheelState = IDLE;
+    currentSteps = 0;
+    activeTrack = 0;
+
+    Serial.println("GLOTTAL CALIBRATED!");
+    Serial.println("POSITION ZERO SAVED");
+    Serial.println("READY FOR RFID TAGS");
+
+    return;
+  }
+
+  // If an audio timer is running,
+  // cancel it and return to zero
+
+  if (wheelState == WAITING_FOR_AUDIO) {
+
+    wheelState = IDLE;
+    activeTrack = 0;
+
+    // Stop current audio if available
+    if (playerReady) {
+      mp3.stop();
+    }
+
+    Serial.println("AUDIO CANCELLED");
+    Serial.println("RETURNING HOME");
+
+    moveToSteps(0);
+
+    return;
+  }
+
+  // When idle, start continuous spinning
+  if (wheelState == IDLE) {
+
+    wheelState = SPINNING;
+
+    Serial.println("CONTINUOUS CW SPIN STARTED");
+
+    return;
+  }
+
+  // When spinning, return to zero
+  if (wheelState == SPINNING ||
+      wheelState == TIMED_SPIN) {
+
+    wheelState = IDLE;
+    activeTrack = 0;
+
+    Serial.println("RETURNING TO GLOTTAL");
+
+    moveToSteps(0);
+
+    Serial.println("HOME REACHED");
+
+    return;
+  }
+}
+
+// =====================================
+// BUTTON D8
+// =====================================
+
+void checkHomeButton() {
+
+  bool buttonState =
+    digitalRead(homeButton);
+
+  if (buttonState == LOW &&
+      lastButtonState == HIGH &&
+      millis() - lastButtonTime >
+      buttonDebounce) {
+
+    lastButtonTime = millis();
+
+    // During calibration:
+    // D8 jogs clockwise 5 degrees
+
+    if (wheelState == CALIBRATING) {
+
+      int jogSteps = lround(
+        calibrationJogDegrees *
+        stepsPerRevolution / 360.0
+      );
+
+      wheelMotor.setSpeed(motorRPM);
+
+      wheelMotor.step(
+        jogSteps * clockwiseDirection
+      );
+
+      Serial.println();
+      Serial.println("CALIBRATION JOG +5 DEGREES");
+      Serial.println("Scan UNKNOWN RFID at GLOTTAL");
+
+    } else {
+
+      // After calibration:
+      // D8 acts as start/reset
+
+      Serial.println("D8 RESET BUTTON");
+
+      handleReset();
+    }
+  }
+
+  lastButtonState = buttonState;
+}
+
+// =====================================
+// RFID READER
+// =====================================
+
+void checkRFID() {
+
+  // Look for card
+  if (!rfid.PICC_IsNewCardPresent()) return;
+
+  if (!rfid.PICC_ReadCardSerial()) return;
+
+  int tagNumber = identifyTag();
+
+  // End current card communication
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+
+  // Prevent rapid duplicate scans
+  if (millis() - lastRFIDTime <
+      rfidCooldown) {
+
+    return;
+  }
+
+  lastRFIDTime = millis();
+
+  // ===================================
+  // UNKNOWN RFID = CALIBRATE / RESET
+  // ===================================
+
+  if (tagNumber == 0) {
+
+    Serial.println();
+    Serial.println("UNKNOWN RFID DETECTED");
+
+    handleReset();
+
+    return;
+  }
+
+  // Require initial calibration
+  if (wheelState == CALIBRATING) {
+
+    Serial.println("CALIBRATE FIRST!");
+    return;
+  }
+
+  Serial.println();
+  Serial.println("========================");
+
+  Serial.print("RFID TAG: ");
+  Serial.println(tagNumber);
+
+  // ===================================
+  // TAG 9 - SPECIAL SPIN
+  // ===================================
+
+  if (tagNumber == 9) {
+
+    Serial.println("TAG 9 ACTIVATED");
+    Serial.println("AUDIO 9 + 35 SECOND SPIN");
+
+    // Cancel any previous timer/state
+    wheelState = IDLE;
+    activeTrack = 0;
+
+    // Start audio 9
+    playAudio(9);
+
+    // Start clockwise spin timer
+    tag9StartTime = millis();
+
+    wheelState = TIMED_SPIN;
+
+    Serial.println("SPINNING CLOCKWISE...");
+    Serial.println("========================");
+
+    return;
+  }
+
+  // ===================================
+  // TAGS 1-8
+  // MOVE + PLAY + TIMED RETURN
+  // ===================================
+
+  if (tagNumber >= 1 &&
+      tagNumber <= 8) {
+
+    // Cancel previous state
+    wheelState = IDLE;
+    activeTrack = 0;
+
+    // Read assigned angle
+    float angle =
+      targetAngles[tagNumber - 1];
+
+    Serial.print("TARGET ANGLE: ");
+    Serial.print(angle);
+    Serial.println(" DEGREES");
+
+    // Convert angle to motor steps
+    long targetSteps = lround(
+      angle * stepsPerRevolution / 360.0
+    );
+
+    // Move using shortest route
+    moveToSteps(targetSteps);
+
+    Serial.println("TARGET REACHED");
+
+    // =================================
+    // START AUDIO AND TIMER
+    // =================================
+
+    activeTrack = tagNumber;
+
+    currentAudioDuration =
+      audioDurations[tagNumber - 1];
+
+    // Trigger DFPlayer
+    playAudio(tagNumber);
+
+    // Start timer AFTER play command
+    audioStartTime = millis();
+
+    // Wait at this position
+    wheelState = WAITING_FOR_AUDIO;
+
+    Serial.print("AUDIO DURATION: ");
+    Serial.print(currentAudioDuration / 1000);
+    Serial.println(" SECONDS");
+
+    Serial.println("HOLDING POSITION");
+    Serial.println("AUTO RETURN ENABLED");
+
+    Serial.println("========================");
+  }
+}
+
+// =====================================
+// IDENTIFY RFID TAG
+// =====================================
+
+int identifyTag() {
+
+  // Known tags are all 7 bytes
+  if (rfid.uid.size != 7) {
+    return 0;
+  }
+
+  // Search known UID database
+  for (int i = 0; i < 9; i++) {
+
+    bool match = true;
+
+    for (int j = 0; j < 7; j++) {
+
+      if (rfid.uid.uidByte[j] !=
+          knownUIDs[i][j]) {
+
+        match = false;
+        break;
+      }
+    }
+
+    if (match) {
+      return i + 1;
+    }
+  }
+
+  return 0;
+}
+
+// =====================================
+// SHORTEST ROUTE POSITIONING
+// =====================================
+
+void moveToSteps(long targetSteps) {
+
+  targetSteps = wrapSteps(targetSteps);
+  currentSteps = wrapSteps(currentSteps);
+
+  // Clockwise distance
+  long clockwise =
+    wrapSteps(targetSteps - currentSteps);
+
+  // Anticlockwise distance
+  long anticlockwise =
+    clockwise - stepsPerRevolution;
+
+  long movement;
+
+  // Choose shortest route
+  if (clockwise <= -anticlockwise) {
+
+    movement = clockwise;
+
+    Serial.println("DIRECTION: CLOCKWISE");
+
+  } else {
+
+    movement = anticlockwise;
+
+    Serial.println("DIRECTION: ANTICLOCKWISE");
+  }
+
+  // Already at destination
+  if (movement == 0) {
+
+    Serial.println("ALREADY AT TARGET");
+    return;
+  }
+
+  // Correct physical motor direction
+  long motorSteps =
+    movement * clockwiseDirection;
+
+  Serial.print("MOVING STEPS: ");
+  Serial.println(motorSteps);
+
+  // Normal movement speed
+  wheelMotor.setSpeed(motorRPM);
+
+  // Execute movement
+  wheelMotor.step((int)motorSteps);
+
+  // Store new calculated position
+  currentSteps = targetSteps;
+
+  Serial.print("NEW POSITION: ");
+  Serial.println(currentSteps);
+}
+
+// =====================================
+// DFPLAYER AUDIO
+// =====================================
+
+void playAudio(int trackNumber) {
+
+  if (!playerReady) {
+
+    Serial.println("DFPLAYER NOT CONNECTED!");
+    return;
+  }
+
+  Serial.print("PLAYING AUDIO ");
+  Serial.println(trackNumber);
+
+  // Plays /mp3/0001.mp3 to 0009.mp3
+  mp3.playMp3Folder(trackNumber);
+
+  Serial.println("PLAY COMMAND SENT");
+}
+
