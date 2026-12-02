@@ -1,0 +1,79 @@
+#include <SPI.h>
+#include <MFRC522.h>
+#include "Arduino_CapacitiveTouch.h"
+
+// RFID
+#define SS_PIN 10
+#define RST_PIN 9
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+
+// Capacitive touch
+CapacitiveTouch touch(D2);
+
+const int touchThreshold = 2000;
+bool previousTouch = false;
+
+void setup() {
+  Serial.begin(9600);
+
+  // RFID setup
+  SPI.begin();
+  rfid.PCD_Init();
+
+  // Capacitive touch setup
+  touch.begin();
+  touch.setThreshold(touchThreshold);
+}
+
+void loop() {
+  checkRFID();
+  checkTouch();
+}
+
+// ==============================
+// RFID
+// ==============================
+
+void checkRFID() {
+
+  if (!rfid.PICC_IsNewCardPresent()) return;
+  if (!rfid.PICC_ReadCardSerial()) return;
+
+  String uid = "";
+
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (rfid.uid.uidByte[i] < 0x10) uid += "0";
+    uid += String(rfid.uid.uidByte[i], HEX);
+  }
+
+  uid.toUpperCase();
+
+  if (uid == "1D8840EB9B0000") {
+    Serial.println(1);
+  }
+  else if (uid == "1D723FEB9B0000") {
+    Serial.println(2);
+  }
+  else if (uid == "1D2158EB9B0000") {
+    Serial.println(3);
+  }
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
+
+// ==============================
+// CAPACITIVE TOUCH
+// ==============================
+
+void checkTouch() {
+
+  bool currentTouch = touch.isTouched();
+
+  if (currentTouch && !previousTouch) {
+    Serial.println(4);
+  }
+
+  previousTouch = currentTouch;
+}
