@@ -1,0 +1,220 @@
+#include <SPI.h>
+#include <MFRC522.h>
+#include <CapacitiveSensor.h>
+
+// ==============================
+// RFID
+// ==============================
+
+#define SS_PIN 10
+#define RST_PIN 9
+
+MFRC522 rfid(SS_PIN, RST_PIN);
+
+// ==============================
+// CAPACITIVE TOUCH - UNO R3
+// ==============================
+
+// D6 = Send pin
+// D2 = Receive pin
+// 1M resistor between D6 and D2
+
+CapacitiveSensor touch(6, 2);
+
+const long touchThreshold = 300;
+bool previousTouch = false;
+
+unsigned long lastTouchCheck = 0;
+unsigned long lastTouchDebug = 0;
+
+// ==============================
+// ROTARY ENCODER
+// ==============================
+
+#define CLK_PIN 3
+#define DT_PIN 4
+#define SW_PIN 5
+
+int lastCLK;
+
+unsigned long lastTurn = 0;
+const int debounceTime = 5;
+
+// ==============================
+// DEBUG MODE
+// ==============================
+
+const bool DEBUG = true;
+const bool TOUCH_DEBUG = true;
+
+// ==============================
+// SETUP
+// ==============================
+
+void setup() {
+
+  Serial.begin(9600);
+
+  // RFID setup
+  SPI.begin();
+  rfid.PCD_Init();
+  delay(50);
+
+  // Capacitive touch setup
+  touch.set_CS_AutocaL_Millis(0xFFFFFFFF);
+  touch.set_CS_Timeout_Millis(10);
+
+  // Rotary encoder setup
+  pinMode(CLK_PIN, INPUT_PULLUP);
+  pinMode(DT_PIN, INPUT_PULLUP);
+  pinMode(SW_PIN, INPUT_PULLUP);
+
+  lastCLK = digitalRead(CLK_PIN);
+
+  if (DEBUG) {
+
+    Serial.println("UNO R3 STARTED");
+
+    byte version = rfid.PCD_ReadRegister(
+      MFRC522::VersionReg
+    );
+
+    Serial.print("RFID firmware version: 0x");
+    Serial.println(version, HEX);
+
+    if (version == 0x00 || version == 0xFF) {
+      Serial.println("ERROR: RFID NOT RESPONDING!");
+    } else {
+      Serial.println("RFID READER RESPONDING!");
+    }
+
+    Serial.println("CAPACITIVE TOUCH READY!");
+    Serial.println("ROTARY ENCODER READY!");
+    Serial.println("ALL INPUTS INITIALISED");
+  }
+}
+
+// ==============================
+// MAIN LOOP
+// ==============================
+
+void loop() {
+
+  checkRotary();
+  checkRFID();
+  checkRotary();
+  checkTouch();
+  checkRotary();
+
+}
+
+// ==============================
+// RFID
+// ==============================
+
+void checkRFID() {
+
+  if (!rfid.PICC_IsNewCardPresent()) return;
+
+  if (!rfid.PICC_ReadCardSerial()) {
+    if (DEBUG) {
+      Serial.println("ERROR: Unable to read RFID tag");
+    }
+    return;
+  }
+
+  String uid = "";
+
+  for (byte i = 0; i < rfid.uid.size; i++) {
+    if (rfid.uid.uidByte[i] < 0x10) uid += "0";
+    uid += String(rfid.uid.uidByte[i], HEX);
+  }
+
+  uid.toUpperCase();
+
+  if (DEBUG) {
+    Serial.print("RFID UID: ");
+    Serial.println(uid);
+  }
+
+  if (uid == "1D8840EB9B0000") {
+    Serial.println(1);
+  }
+  else if (uid == "1D723FEB9B0000") {
+    Serial.println(2);
+  }
+  else if (uid == "1D2158EB9B0000") {
+    Serial.println(3);
+  }
+  else {
+    if (DEBUG) {
+      Serial.println("UNRECOGNISED RFID TAG");
+    }
+  }
+
+  rfid.PICC_HaltA();
+  rfid.PCD_StopCrypto1();
+}
+
+// ==============================
+// CAPACITIVE TOUCH - UNO R3
+// ==============================
+
+void checkTouch() {
+
+  if (millis() - lastTouchCheck < 25) return;
+
+  lastTouchCheck = millis();
+
+  long touchValue = touch.capacitiveSensor(10);
+
+  if (TOUCH_DEBUG &&
+      millis() - lastTouchDebug >= 250) {
+
+    Serial.print("Touch value: ");
+    Serial.println(touchValue);
+
+    lastTouchDebug = millis();
+  }
+
+  // Ignore sensor errors
+  if (touchValue < 0) return;
+
+  bool currentTouch = touchValue > touchThreshold;
+
+  if (currentTouch && !previousTouch) {
+
+    if (DEBUG) {
+      Serial.println("CAPACITIVE TOUCH DETECTED");
+    }
+
+    Serial.println(4);
+  }
+
+  previousTouch = currentTouch;
+}
+
+// ==============================
+// ROTARY ENCODER
+// ==============================
+
+void checkRotary() {
+
+  int currentCLK = digitalRead(CLK_PIN);
+
+  if (currentCLK != lastCLK && currentCLK == LOW) {
+
+    if (millis() - lastTurn >= debounceTime) {
+
+      if (DEBUG) {
+        Serial.println("ROTARY TURN DETECTED");
+      }
+
+      Serial.println(5);
+
+      lastTurn = millis();
+    }
+  }
+
+  lastCLK = currentCLK;
+}
