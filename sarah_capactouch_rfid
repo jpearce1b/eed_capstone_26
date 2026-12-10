@@ -2,19 +2,49 @@
 #include <MFRC522.h>
 #include "Arduino_CapacitiveTouch.h"
 
+// ==============================
 // RFID
+// ==============================
+
 #define SS_PIN 10
 #define RST_PIN 9
 
 MFRC522 rfid(SS_PIN, RST_PIN);
 
-// Capacitive touch
+// ==============================
+// CAPACITIVE TOUCH
+// ==============================
+
 CapacitiveTouch touch(D2);
 
 const int touchThreshold = 2000;
 bool previousTouch = false;
 
+// ==============================
+// ROTARY ENCODER
+// ==============================
+
+#define CLK_PIN 3
+#define DT_PIN 4
+#define SW_PIN 5
+
+int lastCLK;
+
+unsigned long lastTurn = 0;
+const int debounceTime = 5;
+
+// ==============================
+// DEBUG MODE
+// ==============================
+
+const bool DEBUG = false;
+
+// ==============================
+// SETUP
+// ==============================
+
 void setup() {
+
   Serial.begin(9600);
 
   // RFID setup
@@ -24,11 +54,48 @@ void setup() {
   // Capacitive touch setup
   touch.begin();
   touch.setThreshold(touchThreshold);
+
+  // Rotary encoder setup
+  pinMode(CLK_PIN, INPUT_PULLUP);
+  pinMode(DT_PIN, INPUT_PULLUP);
+  pinMode(SW_PIN, INPUT_PULLUP);
+
+  lastCLK = digitalRead(CLK_PIN);
+
+  if (DEBUG) {
+
+    Serial.println("ARDUINO STARTED");
+
+    byte version = rfid.PCD_ReadRegister(
+      MFRC522::VersionReg
+    );
+
+    Serial.print("RFID firmware version: 0x");
+    Serial.println(version, HEX);
+
+    if (version == 0x00 || version == 0xFF) {
+      Serial.println("ERROR: RFID NOT RESPONDING!");
+    } else {
+      Serial.println("RFID READER RESPONDING!");
+    }
+
+    Serial.println("CAPACITIVE TOUCH READY!");
+    Serial.println("ROTARY ENCODER READY!");
+    Serial.println("ALL INPUTS INITIALISED");
+  }
 }
 
+// ==============================
+// MAIN LOOP
+// ==============================
+
 void loop() {
+
+  checkRotary();
   checkRFID();
+  checkRotary();
   checkTouch();
+
 }
 
 // ==============================
@@ -38,7 +105,13 @@ void loop() {
 void checkRFID() {
 
   if (!rfid.PICC_IsNewCardPresent()) return;
-  if (!rfid.PICC_ReadCardSerial()) return;
+
+  if (!rfid.PICC_ReadCardSerial()) {
+    if (DEBUG) {
+      Serial.println("ERROR: Unable to read RFID tag");
+    }
+    return;
+  }
 
   String uid = "";
 
@@ -49,6 +122,11 @@ void checkRFID() {
 
   uid.toUpperCase();
 
+  if (DEBUG) {
+    Serial.print("RFID UID: ");
+    Serial.println(uid);
+  }
+
   if (uid == "1D8840EB9B0000") {
     Serial.println(1);
   }
@@ -57,6 +135,11 @@ void checkRFID() {
   }
   else if (uid == "1D2158EB9B0000") {
     Serial.println(3);
+  }
+  else {
+    if (DEBUG) {
+      Serial.println("UNRECOGNISED RFID TAG");
+    }
   }
 
   rfid.PICC_HaltA();
@@ -72,8 +155,38 @@ void checkTouch() {
   bool currentTouch = touch.isTouched();
 
   if (currentTouch && !previousTouch) {
+
+    if (DEBUG) {
+      Serial.println("CAPACITIVE TOUCH DETECTED");
+    }
+
     Serial.println(4);
   }
 
   previousTouch = currentTouch;
+}
+
+// ==============================
+// ROTARY ENCODER
+// ==============================
+
+void checkRotary() {
+
+  int currentCLK = digitalRead(CLK_PIN);
+
+  if (currentCLK != lastCLK && currentCLK == LOW) {
+
+    if (millis() - lastTurn >= debounceTime) {
+
+      if (DEBUG) {
+        Serial.println("ROTARY TURN DETECTED");
+      }
+
+      Serial.println(5);
+
+      lastTurn = millis();
+    }
+  }
+
+  lastCLK = currentCLK;
 }
